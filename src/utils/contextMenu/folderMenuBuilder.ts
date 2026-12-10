@@ -37,7 +37,14 @@ import { createNoteFromTemplateInFolder, isTemplateFolderConfigured } from '../f
 import { resolveFolderDisplayName } from '../folderDisplayName';
 import { INTERNAL_NOTEBOOK_NAVIGATOR_API } from '../../api/NotebookNavigatorAPI';
 import { expandNavigationTreeItems, getFolderAncestorPaths, isFolderEffectivelyExpanded } from '../navigationExpansion';
-import { archiveOrRestoreFolder, isArchiveRootPath, isPathInArchive, resolveExistingArchiveRoot } from '../archiveUtils';
+import {
+    archiveOrRestoreFolder,
+    collectMovedFolderSelectionUpdates,
+    isArchiveRootPath,
+    isPathInArchive,
+    resolveExistingArchiveRoot
+} from '../archiveUtils';
+import { createMovedFileListMembershipCheck } from '../selectionUtils';
 
 /**
  * Adds folder creation commands (new note/folder/canvas/base/drawing) to a menu.
@@ -698,10 +705,12 @@ export function buildFolderMenu(params: FolderMenuBuilderParams): void {
 
                     if (outcome.status === 'moved') {
                         const { oldPath, newPath, targetFolder } = outcome.data;
+                        let folderSelectionChanged = false;
                         if (folderInArchive) {
                             const movedEntry = app.vault.getAbstractFileByPath(newPath);
                             if (movedEntry instanceof TFolder && selectionState.selectedFolder === folder) {
                                 selectionDispatch({ type: 'SET_SELECTED_FOLDER', folder: movedEntry });
+                                folderSelectionChanged = true;
                             }
                         } else if (
                             selectionState.selectedFolder &&
@@ -714,6 +723,27 @@ export function buildFolderMenu(params: FolderMenuBuilderParams): void {
                                 selectionDispatch({ type: 'SET_SELECTED_FOLDER', folder: parentFolder });
                             } else {
                                 selectionDispatch({ type: 'SET_SELECTED_FOLDER', folder: null });
+                            }
+                            folderSelectionChanged = true;
+                        }
+
+                        if (!folderSelectionChanged && selectionState.selectedFiles.size > 0) {
+                            const isFileInCurrentList = createMovedFileListMembershipCheck(
+                                selectionState,
+                                settings,
+                                services.visibility,
+                                services.searchActive,
+                                app
+                            );
+                            const movedFiles = collectMovedFolderSelectionUpdates({
+                                app,
+                                selectedFilePaths: selectionState.selectedFiles,
+                                oldFolderPath: oldPath,
+                                newFolderPath: newPath,
+                                isFileInCurrentList
+                            });
+                            if (movedFiles.length > 0) {
+                                selectionDispatch({ type: 'CLEANUP_MOVED_FILES', movedFiles });
                             }
                         }
 

@@ -18,6 +18,7 @@
 
 import { App, TFile, TFolder, normalizePath } from 'obsidian';
 
+import type { MovedFileSelectionUpdate } from '../context/selection/types';
 import type { FileSystemOperations } from '../services/FileSystemService';
 import type { MoveFilesResult, MoveFilesSelectionContext, MoveFolderResult } from '../services/fileSystem/types';
 import { getErrorMessage } from './errorUtils';
@@ -267,4 +268,34 @@ export async function archiveOrRestoreFolder(params: ArchiveOrRestoreFolderParam
         showNotice(`Failed to ${mode} folder "${folder.name}": ${getErrorMessage(error)}`, { variant: 'warning' });
         return { status: 'error', error };
     }
+}
+
+export function collectMovedFolderSelectionUpdates(params: {
+    app: App;
+    selectedFilePaths: ReadonlySet<string>;
+    oldFolderPath: string;
+    newFolderPath: string;
+    isFileInCurrentList: (file: TFile) => boolean;
+}): MovedFileSelectionUpdate[] {
+    const { app, selectedFilePaths, oldFolderPath, newFolderPath, isFileInCurrentList } = params;
+    const oldPrefix = `${oldFolderPath}/`;
+    const updates: MovedFileSelectionUpdate[] = [];
+
+    for (const originalPath of selectedFilePaths) {
+        if (!originalPath.startsWith(oldPrefix)) {
+            continue;
+        }
+        const movedPath = `${newFolderPath}/${originalPath.slice(oldPrefix.length)}`;
+        const movedFile = app.vault.getAbstractFileByPath(movedPath);
+        if (!(movedFile instanceof TFile)) {
+            continue;
+        }
+        updates.push({
+            file: movedFile,
+            originalPath,
+            inCurrentList: isFileInCurrentList(movedFile)
+        });
+    }
+
+    return updates;
 }

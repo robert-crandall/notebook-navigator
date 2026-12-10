@@ -22,6 +22,7 @@ import { App, TAbstractFile, TFile, TFolder } from 'obsidian';
 import {
     archiveOrRestoreFiles,
     archiveOrRestoreFolder,
+    collectMovedFolderSelectionUpdates,
     ensureFolderExists,
     isArchiveRootPath,
     isPathInArchive,
@@ -310,5 +311,32 @@ describe('archiveOrRestoreFolder', () => {
 
         expect((await archiveOrRestoreFolder({ app, fileSystemOps: ops, folder: root, mode: 'archive' })).status).toBe('noop');
         expect((await archiveOrRestoreFolder({ app, fileSystemOps: ops, folder: archiveRoot, mode: 'archive' })).status).toBe('noop');
+    });
+});
+
+describe('collectMovedFolderSelectionUpdates', () => {
+    it('maps affected selected files to their new paths and evaluates current-list membership', () => {
+        const retainedFile = createMockFile('_archive/Projects/A/keep.md');
+        const droppedFile = createMockFile('_archive/Projects/A/sub/drop.md');
+        const unrelatedFile = createMockFile('Other/note.md');
+        const { app } = createMockApp([retainedFile, droppedFile, unrelatedFile]);
+
+        const updates = collectMovedFolderSelectionUpdates({
+            app,
+            selectedFilePaths: new Set([
+                'Projects/A/keep.md',
+                'Projects/A/sub/drop.md',
+                'Other/note.md',
+                'Projects/A/missing.md'
+            ]),
+            oldFolderPath: 'Projects/A',
+            newFolderPath: '_archive/Projects/A',
+            isFileInCurrentList: file => file.path === '_archive/Projects/A/keep.md'
+        });
+
+        expect(updates).toEqual([
+            { file: retainedFile, originalPath: 'Projects/A/keep.md', inCurrentList: true },
+            { file: droppedFile, originalPath: 'Projects/A/sub/drop.md', inCurrentList: false }
+        ]);
     });
 });
