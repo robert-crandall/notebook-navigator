@@ -26,6 +26,7 @@ import {
     isArchiveRootPath,
     isPathInArchive,
     resolveArchiveTargetFolderPath,
+    resolveExistingArchiveRoot,
     resolveRestoreTargetFolderPath
 } from '../../src/utils/archiveUtils';
 
@@ -52,27 +53,29 @@ function createMockApp(initialEntries: TAbstractFile[] = []) {
     const entries = new Map<string, TAbstractFile>([['/', root]]);
     for (const entry of initialEntries) {
         entries.set(entry.path, entry);
+        if (!entry.path.includes('/') && entry.path !== '/') {
+            root.children.push(entry);
+        }
     }
 
     const createFolder = vi.fn(async (path: string) => {
         const folder = createMockFolder(path);
         entries.set(path, folder);
+        if (!path.includes('/')) {
+            root.children.push(folder);
+        }
         return folder;
     });
-    const trashFile = vi.fn(async () => undefined);
 
     const app = {
         vault: {
             getRoot: () => root,
             getAbstractFileByPath: (path: string) => entries.get(path) ?? null,
             createFolder
-        },
-        fileManager: {
-            trashFile
         }
     } as unknown as App;
 
-    return { app, root, entries, createFolder, trashFile };
+    return { app, root, entries, createFolder };
 }
 
 describe('archiveUtils path resolution', () => {
@@ -93,6 +96,18 @@ describe('archiveUtils path resolution', () => {
 
         expect(resolveRestoreTargetFolderPath('_archive')).toBe('/');
         expect(resolveRestoreTargetFolderPath('_archive/GitHub/usersd')).toBe('GitHub/usersd');
+    });
+
+    it('preserves leading and trailing spaces in folder names', () => {
+        expect(resolveArchiveTargetFolderPath(' Notes ')).toBe('_archive/ Notes ');
+        expect(resolveRestoreTargetFolderPath('_archive/ Notes ')).toBe(' Notes ');
+    });
+
+    it('reuses existing case-variant archive root folder when present', () => {
+        const existingRoot = createMockFolder('_Archive');
+        const { app } = createMockApp([existingRoot]);
+
+        expect(resolveExistingArchiveRoot(app)).toBe('_Archive');
     });
 });
 
@@ -166,6 +181,35 @@ describe('archiveOrRestoreFiles', () => {
         expect(result.movedCount).toBe(1);
         expect(moveFilesToFolder.mock.calls[0][0].targetFolder.path).toBe('GitHub/usersd');
     });
+
+    it('stops moving subsequent destination groups after cancellation and builds fresh selectionContext per group', async () => {
+        const folderA = createMockFolder('GitHub/usersd');
+        const folderB = createMockFolder('Homelab');
+        const fileA = createMockFile('GitHub/usersd/a.md', folderA);
+        const fileB = createMockFile('Homelab/b.md', folderB);
+        const { app } = createMockApp([folderA, folderB, fileA, fileB]);
+
+        const createSelectionContext = vi.fn(() => undefined);
+        const moveFilesToFolder = vi.fn(async () => ({
+            movedCount: 0,
+            skippedCount: 0,
+            cancelledCount: 1,
+            errors: []
+        }));
+
+        const result = await archiveOrRestoreFiles({
+            app,
+            fileSystemOps: { moveFilesToFolder },
+            files: [fileA, fileB],
+            mode: 'archive',
+            createSelectionContext,
+            showNotifications: false
+        });
+
+        expect(result.cancelledCount).toBe(1);
+        expect(moveFilesToFolder).toHaveBeenCalledTimes(1);
+        expect(createSelectionContext).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe('archiveOrRestoreFolder', () => {
@@ -183,10 +227,7 @@ describe('archiveOrRestoreFolder', () => {
 
         const outcome = await archiveOrRestoreFolder({
             app,
-            fileSystemOps: {
-                moveFilesToFolder: vi.fn(),
-                moveFolderToTarget
-            },
+            fileSystemOps: { moveFolderToTarget },
             folder: usersdFolder,
             mode: 'archive'
         });
@@ -196,10 +237,29 @@ describe('archiveOrRestoreFolder', () => {
         expect(moveFolderToTarget.mock.calls[0][1].path).toBe('_archive/GitHub');
     });
 
+    it('rejects archiving a folder when the archive destination already exists', async () => {
+        const githubFolder = createMockFolder('GitHub');
+        const usersdFolder = createMockFolder('GitHub/usersd');
+        usersdFolder.parent = githubFolder;
+        const existingArchiveDest = createMockFolder('_archive/GitHub/usersd');
+        const { app } = createMockApp([githubFolder, usersdFolder, existingArchiveDest]);
+
+        const moveFolderToTarget = vi.fn();
+        const outcome = await archiveOrRestoreFolder({
+            app,
+            fileSystemOps: { moveFolderToTarget },
+            folder: usersdFolder,
+            mode: 'archive'
+        });
+
+        expect(outcome.status).toBe('error');
+        expect(moveFolderToTarget).not.toHaveBeenCalled();
+    });
+
     it('refuses to archive vault root or _archive itself', async () => {
         const archiveRoot = createMockFolder('_archive');
         const { app, root } = createMockApp([archiveRoot]);
-        const ops = { moveFilesToFolder: vi.fn(), moveFolderToTarget: vi.fn() };
+        const ops = { moveFolderToTarget: vi.fn() };
 
         expect((await archiveOrRestoreFolder({ app, fileSystemOps: ops, folder: root, mode: 'archive' })).status).toBe('noop');
         expect((await archiveOrRestoreFolder({ app, fileSystemOps: ops, folder: archiveRoot, mode: 'archive' })).status).toBe('noop');

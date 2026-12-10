@@ -32,6 +32,24 @@ export function normalizeArchiveRoot(archiveRoot = DEFAULT_ARCHIVE_FOLDER): stri
     return normalized || DEFAULT_ARCHIVE_FOLDER;
 }
 
+export function resolveExistingArchiveRoot(app: App, archiveRoot = DEFAULT_ARCHIVE_FOLDER): string {
+    const root = normalizeArchiveRoot(archiveRoot);
+    if (root.includes('/')) {
+        return root;
+    }
+    const vaultRoot = app.vault.getRoot();
+    if (!vaultRoot || !Array.isArray(vaultRoot.children)) {
+        return root;
+    }
+    const exactMatch = vaultRoot.children.find(child => child instanceof TFolder && child.name === root);
+    if (exactMatch) {
+        return exactMatch.name;
+    }
+    const lowerRoot = root.toLowerCase();
+    const caseInsensitiveMatch = vaultRoot.children.find(child => child instanceof TFolder && child.name.toLowerCase() === lowerRoot);
+    return caseInsensitiveMatch ? caseInsensitiveMatch.name : root;
+}
+
 export function isArchiveRootPath(path: string, archiveRoot = DEFAULT_ARCHIVE_FOLDER): boolean {
     const root = normalizeArchiveRoot(archiveRoot);
     return normalizePath(path) === root;
@@ -45,12 +63,7 @@ export function isPathInArchive(path: string, archiveRoot = DEFAULT_ARCHIVE_FOLD
 
 export function resolveArchiveTargetFolderPath(sourceParentPath: string, archiveRoot = DEFAULT_ARCHIVE_FOLDER): string {
     const root = normalizeArchiveRoot(archiveRoot);
-    const trimmed = sourceParentPath.trim();
-    if (!trimmed || trimmed === '/') {
-        return root;
-    }
-
-    const normalizedParent = normalizePath(trimmed).replace(/^\/+|\/+$/g, '');
+    const normalizedParent = normalizePath(sourceParentPath).replace(/^\/+|\/+$/g, '');
     if (!normalizedParent) {
         return root;
     }
@@ -74,12 +87,7 @@ export function resolveRestoreTargetFolderPath(sourceParentPath: string, archive
 }
 
 export async function ensureFolderExists(app: App, folderPath: string): Promise<TFolder> {
-    const trimmed = folderPath.trim();
-    if (!trimmed || trimmed === '/') {
-        return app.vault.getRoot();
-    }
-
-    const normalized = normalizePath(trimmed).replace(/^\/+|\/+$/g, '');
+    const normalized = normalizePath(folderPath).replace(/^\/+|\/+$/g, '');
     if (!normalized) {
         return app.vault.getRoot();
     }
@@ -120,13 +128,23 @@ export interface ArchiveOrRestoreFilesParams {
     files: TFile[];
     mode: ArchiveMode;
     selectionContext?: MoveFilesSelectionContext;
+    createSelectionContext?: () => MoveFilesSelectionContext | undefined;
     archiveRoot?: string;
     showNotifications?: boolean;
 }
 
 export async function archiveOrRestoreFiles(params: ArchiveOrRestoreFilesParams): Promise<MoveFilesResult> {
-    const { app, fileSystemOps, files, mode, selectionContext, archiveRoot = DEFAULT_ARCHIVE_FOLDER, showNotifications = true } = params;
-    const root = normalizeArchiveRoot(archiveRoot);
+    const {
+        app,
+        fileSystemOps,
+        files,
+        mode,
+        selectionContext,
+        createSelectionContext,
+        archiveRoot = DEFAULT_ARCHIVE_FOLDER,
+        showNotifications = true
+    } = params;
+    const root = resolveExistingArchiveRoot(app, archiveRoot);
 
     const eligibleFiles = files.filter(file => (mode === 'archive' ? !isPathInArchive(file.path, root) : isPathInArchive(file.path, root)));
     const aggregate: MoveFilesResult = {
@@ -159,13 +177,16 @@ export async function archiveOrRestoreFiles(params: ArchiveOrRestoreFilesParams)
             const result = await fileSystemOps.moveFilesToFolder({
                 files: groupFiles,
                 targetFolder,
-                selectionContext,
+                selectionContext: createSelectionContext ? createSelectionContext() : selectionContext,
                 showNotifications: false
             });
             aggregate.movedCount += result.movedCount;
             aggregate.skippedCount += result.skippedCount;
             aggregate.cancelledCount += result.cancelledCount;
             aggregate.errors.push(...result.errors);
+            if (result.cancelledCount > 0) {
+                break;
+            }
         } catch (error) {
             for (const file of groupFiles) {
                 aggregate.errors.push({ file, error });
@@ -191,38 +212,11 @@ export async function archiveOrRestoreFiles(params: ArchiveOrRestoreFilesParams)
     return aggregate;
 }
 
-function collectFilesRecursively(folder: TFolder): TFile[] {
-    const result: TFile[] = [];
-    for (const child of folder.children) {
-        if (child instanceof TFile) {
-            result.push(child);
-        } else if (child instanceof TFolder) {
-            result.push(...collectFilesRecursively(child));
-        }
-    }
-    return result;
-}
-
-async function trashEmptyFoldersBottomUp(app: App, folder: TFolder): Promise<void> {
-    for (const child of [...folder.children]) {
-        if (child instanceof TFolder) {
-            await trashEmptyFoldersBottomUp(app, child);
-        }
-    }
-    if (folder.children.length === 0) {
-        await app.fileManager.trashFile(folder);
-    }
-}
-
-export type ArchiveFolderOutcome =
-    | { status: 'moved'; data: MoveFolderResult }
-    | { status: 'merged'; movedCount: number }
-    | { status: 'noop' }
-    | { status: 'error'; error: unknown };
+export type ArchiveFolderOutcome = { status: 'moved'; data: MoveFolderResult } | { status: 'noop' } | { status: 'error'; error: unknown };
 
 export interface ArchiveOrRestoreFolderParams {
     app: App;
-    fileSystemOps: Pick<FileSystemOperations, 'moveFilesToFolder' | 'moveFolderToTarget'>;
+    fileSystemOps: Pick<FileSystemOperations, 'moveFolderToTarget'>;
     folder: TFolder;
     mode: ArchiveMode;
     archiveRoot?: string;
@@ -230,7 +224,7 @@ export interface ArchiveOrRestoreFolderParams {
 
 export async function archiveOrRestoreFolder(params: ArchiveOrRestoreFolderParams): Promise<ArchiveFolderOutcome> {
     const { app, fileSystemOps, folder, mode, archiveRoot = DEFAULT_ARCHIVE_FOLDER } = params;
-    const root = normalizeArchiveRoot(archiveRoot);
+    const root = resolveExistingArchiveRoot(app, archiveRoot);
 
     if (folder.path === '/' || isArchiveRootPath(folder.path, root)) {
         return { status: 'noop' };
@@ -249,42 +243,17 @@ export async function archiveOrRestoreFolder(params: ArchiveOrRestoreFolderParam
 
     try {
         const existingDestination = app.vault.getAbstractFileByPath(destinationPath);
-        if (!existingDestination) {
-            const targetParent = await ensureFolderExists(app, targetParentPath);
-            const data = await fileSystemOps.moveFolderToTarget(folder, targetParent);
-            const verb = mode === 'archive' ? 'Archived' : 'Restored';
-            showNotice(`${verb} folder "${folder.name}" to ${data.newPath}`);
-            return { status: 'moved', data };
-        }
-
-        if (!(existingDestination instanceof TFolder)) {
-            const error = new Error(`Cannot ${mode} folder "${folder.name}" because a file exists at "${destinationPath}".`);
+        if (existingDestination) {
+            const error = new Error(`Cannot ${mode} folder "${folder.name}" because "${destinationPath}" already exists.`);
             showNotice(error.message, { variant: 'warning' });
             return { status: 'error', error };
         }
 
-        const nestedFiles = collectFilesRecursively(folder);
-        const moveResult = await archiveOrRestoreFiles({
-            app,
-            fileSystemOps,
-            files: nestedFiles,
-            mode,
-            archiveRoot: root,
-            showNotifications: false
-        });
-
-        if (moveResult.errors.length === 0 && moveResult.cancelledCount === 0 && moveResult.skippedCount === 0) {
-            await trashEmptyFoldersBottomUp(app, folder);
-        }
-
+        const targetParent = await ensureFolderExists(app, targetParentPath);
+        const data = await fileSystemOps.moveFolderToTarget(folder, targetParent);
         const verb = mode === 'archive' ? 'Archived' : 'Restored';
-        showNotice(`${verb} folder "${folder.name}" into ${destinationPath}`);
-        if (moveResult.errors.length > 0) {
-            const firstError = getErrorMessage(moveResult.errors[0].error);
-            showNotice(`Failed to ${mode} ${moveResult.errors.length} file(s): ${firstError}`, { variant: 'warning' });
-        }
-
-        return { status: 'merged', movedCount: moveResult.movedCount };
+        showNotice(`${verb} folder "${folder.name}" to ${data.newPath}`);
+        return { status: 'moved', data };
     } catch (error) {
         showNotice(`Failed to ${mode} folder "${folder.name}": ${getErrorMessage(error)}`, { variant: 'warning' });
         return { status: 'error', error };

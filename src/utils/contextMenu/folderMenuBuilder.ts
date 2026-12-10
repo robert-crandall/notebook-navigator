@@ -37,7 +37,7 @@ import { createNoteFromTemplateInFolder, isTemplateFolderConfigured } from '../f
 import { resolveFolderDisplayName } from '../folderDisplayName';
 import { INTERNAL_NOTEBOOK_NAVIGATOR_API } from '../../api/NotebookNavigatorAPI';
 import { expandNavigationTreeItems, getFolderAncestorPaths, isFolderEffectivelyExpanded } from '../navigationExpansion';
-import { archiveOrRestoreFolder, isArchiveRootPath, isPathInArchive } from '../archiveUtils';
+import { archiveOrRestoreFolder, isArchiveRootPath, isPathInArchive, resolveExistingArchiveRoot } from '../archiveUtils';
 
 /**
  * Adds folder creation commands (new note/folder/canvas/base/drawing) to a menu.
@@ -678,8 +678,9 @@ export function buildFolderMenu(params: FolderMenuBuilderParams): void {
     }
 
     // Archive / Restore folder (not available for vault root or _archive root)
-    if (folder.path !== '/' && !isArchiveRootPath(folder.path)) {
-        const folderInArchive = isPathInArchive(folder.path);
+    const archiveRoot = resolveExistingArchiveRoot(app);
+    if (folder.path !== '/' && !isArchiveRootPath(folder.path, archiveRoot)) {
+        const folderInArchive = isPathInArchive(folder.path, archiveRoot);
         menu.addItem((item: MenuItem) => {
             setAsyncOnClick(
                 item
@@ -691,36 +692,18 @@ export function buildFolderMenu(params: FolderMenuBuilderParams): void {
                         app,
                         fileSystemOps,
                         folder,
-                        mode: folderInArchive ? 'restore' : 'archive'
+                        mode: folderInArchive ? 'restore' : 'archive',
+                        archiveRoot
                     });
 
                     if (outcome.status === 'moved') {
                         const { oldPath, newPath, targetFolder } = outcome.data;
-                        const movedEntry = app.vault.getAbstractFileByPath(newPath);
-                        if (movedEntry instanceof TFolder && selectionState.selectedFolder === folder) {
-                            selectionDispatch({ type: 'SET_SELECTED_FOLDER', folder: movedEntry });
-                        }
-
-                        const updatedExpanded = new Set<string>();
-                        const oldPrefix = `${oldPath}/`;
-                        expandedFolders.forEach(path => {
-                            if (path === oldPath) {
-                                updatedExpanded.add(newPath);
-                                return;
+                        if (folderInArchive) {
+                            const movedEntry = app.vault.getAbstractFileByPath(newPath);
+                            if (movedEntry instanceof TFolder && selectionState.selectedFolder === folder) {
+                                selectionDispatch({ type: 'SET_SELECTED_FOLDER', folder: movedEntry });
                             }
-                            if (path.startsWith(oldPrefix)) {
-                                const suffix = path.substring(oldPrefix.length);
-                                updatedExpanded.add(suffix.length > 0 ? `${newPath}/${suffix}` : newPath);
-                                return;
-                            }
-                            updatedExpanded.add(path);
-                        });
-                        if (targetFolder.path !== '/' && !updatedExpanded.has(targetFolder.path)) {
-                            updatedExpanded.add(targetFolder.path);
-                        }
-                        expansionDispatch({ type: 'SET_EXPANDED_FOLDERS', folders: updatedExpanded });
-                    } else if (outcome.status === 'merged') {
-                        if (
+                        } else if (
                             selectionState.selectedFolder &&
                             (folder.path === selectionState.selectedFolder.path || isFolderAncestor(folder, selectionState.selectedFolder))
                         ) {
@@ -733,6 +716,34 @@ export function buildFolderMenu(params: FolderMenuBuilderParams): void {
                                 selectionDispatch({ type: 'SET_SELECTED_FOLDER', folder: null });
                             }
                         }
+
+                        const updatedExpanded = new Set<string>();
+                        const oldPrefix = `${oldPath}/`;
+                        expandedFolders.forEach(path => {
+                            if (path === oldPath) {
+                                if (folderInArchive) {
+                                    updatedExpanded.add(newPath);
+                                }
+                                return;
+                            }
+                            if (path.startsWith(oldPrefix)) {
+                                if (folderInArchive) {
+                                    const suffix = path.substring(oldPrefix.length);
+                                    updatedExpanded.add(suffix.length > 0 ? `${newPath}/${suffix}` : newPath);
+                                }
+                                return;
+                            }
+                            updatedExpanded.add(path);
+                        });
+                        if (folderInArchive) {
+                            getFolderAncestorPaths(targetFolder, { includeRootFolder: settings.showRootFolder }).forEach(path => {
+                                updatedExpanded.add(path);
+                            });
+                            if (targetFolder.path !== '/' || settings.showRootFolder) {
+                                updatedExpanded.add(targetFolder.path);
+                            }
+                        }
+                        expansionDispatch({ type: 'SET_EXPANDED_FOLDERS', folders: updatedExpanded });
                     }
                 }
             );

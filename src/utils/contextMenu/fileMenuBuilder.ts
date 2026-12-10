@@ -53,7 +53,7 @@ import { addManualSortGroupHeaderMenuItems } from './manualSortGroupHeaderMenuIt
 import { addMergeNotesMenuItem } from './mergeNotesMenuItems';
 import { resolveEffectiveListGroupingForSort, resolveListGrouping } from '../listGrouping';
 import { resolveFileIconId } from '../fileIconUtils';
-import { archiveOrRestoreFiles, isPathInArchive } from '../archiveUtils';
+import { archiveOrRestoreFiles, isPathInArchive, resolveExistingArchiveRoot } from '../archiveUtils';
 
 type FileStyleTarget = { type: 'folder'; folderPath: string } | { type: 'files'; files: TFile[] };
 
@@ -421,18 +421,41 @@ export function buildFileMenu(params: FileMenuBuilderParams): void {
         });
 
         // Archive / Restore multiple files
-        const allSelectedArchived = cachedSelectedFiles.length > 0 && cachedSelectedFiles.every(f => isPathInArchive(f.path));
-        const hasUnarchivedSelected = cachedSelectedFiles.some(f => !isPathInArchive(f.path));
-        if (allSelectedArchived || hasUnarchivedSelected) {
-            const archiveMode = allSelectedArchived ? 'restore' : 'archive';
-            const noun = allMarkdownForMove ? 'notes' : 'files';
-            const title =
-                archiveMode === 'restore'
-                    ? `Restore ${selectedFilesCount} ${noun} from archive`
-                    : `Archive ${selectedFilesCount} ${noun}`;
+        const archiveRoot = resolveExistingArchiveRoot(app);
+        const unarchivedSelected = cachedSelectedFiles.filter(f => !isPathInArchive(f.path, archiveRoot));
+        const archivedSelected = cachedSelectedFiles.filter(f => isPathInArchive(f.path, archiveRoot));
+        const buildMultiSelectionContext = () => ({
+            dispatch: selectionDispatch,
+            isFileInCurrentList: createMovedFileListMembershipCheck(selectionState, settings, visibility, searchActive, app)
+        });
+
+        if (unarchivedSelected.length > 0) {
+            const allMarkdown = unarchivedSelected.every(f => f.extension === 'md');
+            const noun = unarchivedSelected.length === 1 ? (allMarkdown ? 'note' : 'file') : allMarkdown ? 'notes' : 'files';
+            menu.addItem((item: MenuItem) => {
+                setAsyncOnClick(item.setTitle(`Archive ${unarchivedSelected.length} ${noun}`).setIcon('lucide-archive'), async () => {
+                    const currentFiles = Array.from(selectionState.selectedFiles)
+                        .map(path => app.vault.getFileByPath(path))
+                        .filter((f): f is TFile => !!f);
+
+                    await archiveOrRestoreFiles({
+                        app,
+                        fileSystemOps,
+                        files: currentFiles,
+                        mode: 'archive',
+                        archiveRoot,
+                        createSelectionContext: buildMultiSelectionContext
+                    });
+                });
+            });
+        }
+
+        if (archivedSelected.length > 0) {
+            const allMarkdown = archivedSelected.every(f => f.extension === 'md');
+            const noun = archivedSelected.length === 1 ? (allMarkdown ? 'note' : 'file') : allMarkdown ? 'notes' : 'files';
             menu.addItem((item: MenuItem) => {
                 setAsyncOnClick(
-                    item.setTitle(title).setIcon(archiveMode === 'restore' ? 'lucide-archive-restore' : 'lucide-archive'),
+                    item.setTitle(`Restore ${archivedSelected.length} ${noun} from archive`).setIcon('lucide-archive-restore'),
                     async () => {
                         const currentFiles = Array.from(selectionState.selectedFiles)
                             .map(path => app.vault.getFileByPath(path))
@@ -442,17 +465,9 @@ export function buildFileMenu(params: FileMenuBuilderParams): void {
                             app,
                             fileSystemOps,
                             files: currentFiles,
-                            mode: archiveMode,
-                            selectionContext: {
-                                dispatch: selectionDispatch,
-                                isFileInCurrentList: createMovedFileListMembershipCheck(
-                                    selectionState,
-                                    settings,
-                                    visibility,
-                                    searchActive,
-                                    app
-                                )
-                            }
+                            mode: 'restore',
+                            archiveRoot,
+                            createSelectionContext: buildMultiSelectionContext
                         });
                     }
                 );
@@ -602,7 +617,8 @@ export function buildFileMenu(params: FileMenuBuilderParams): void {
         });
 
         // Archive / Restore note
-        const fileInArchive = isPathInArchive(file.path);
+        const archiveRoot = resolveExistingArchiveRoot(app);
+        const fileInArchive = isPathInArchive(file.path, archiveRoot);
         menu.addItem((item: MenuItem) => {
             setAsyncOnClick(
                 item
@@ -614,10 +630,11 @@ export function buildFileMenu(params: FileMenuBuilderParams): void {
                         fileSystemOps,
                         files: [file],
                         mode: fileInArchive ? 'restore' : 'archive',
-                        selectionContext: {
+                        archiveRoot,
+                        createSelectionContext: () => ({
                             dispatch: selectionDispatch,
                             isFileInCurrentList: createMovedFileListMembershipCheck(selectionState, settings, visibility, searchActive, app)
-                        }
+                        })
                     });
                 }
             );
