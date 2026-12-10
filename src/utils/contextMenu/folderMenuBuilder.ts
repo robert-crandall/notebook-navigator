@@ -37,6 +37,14 @@ import { createNoteFromTemplateInFolder, isTemplateFolderConfigured } from '../f
 import { resolveFolderDisplayName } from '../folderDisplayName';
 import { INTERNAL_NOTEBOOK_NAVIGATOR_API } from '../../api/NotebookNavigatorAPI';
 import { expandNavigationTreeItems, getFolderAncestorPaths, isFolderEffectivelyExpanded } from '../navigationExpansion';
+import {
+    archiveOrRestoreFolder,
+    collectMovedFolderSelectionUpdates,
+    isArchiveRootPath,
+    isPathInArchive,
+    resolveExistingArchiveRoot
+} from '../archiveUtils';
+import { createMovedFileListMembershipCheck } from '../selectionUtils';
 
 /**
  * Adds folder creation commands (new note/folder/canvas/base/drawing) to a menu.
@@ -673,6 +681,102 @@ export function buildFolderMenu(params: FolderMenuBuilderParams): void {
 
                 expansionDispatch({ type: 'SET_EXPANDED_FOLDERS', folders: updatedExpanded });
             });
+        });
+    }
+
+    // Archive / Restore folder (not available for vault root or _archive root)
+    const archiveRoot = resolveExistingArchiveRoot(app);
+    if (folder.path !== '/' && !isArchiveRootPath(folder.path, archiveRoot)) {
+        const folderInArchive = isPathInArchive(folder.path, archiveRoot);
+        menu.addItem((item: MenuItem) => {
+            setAsyncOnClick(
+                item
+                    .setTitle(folderInArchive ? 'Restore from archive' : 'Archive')
+                    .setIcon(folderInArchive ? 'lucide-archive-restore' : 'lucide-archive'),
+                async () => {
+                    const parentFolder = folder.parent;
+                    const outcome = await archiveOrRestoreFolder({
+                        app,
+                        fileSystemOps,
+                        folder,
+                        mode: folderInArchive ? 'restore' : 'archive',
+                        archiveRoot
+                    });
+
+                    if (outcome.status === 'moved') {
+                        const { oldPath, newPath, targetFolder } = outcome.data;
+                        let folderSelectionChanged = false;
+                        if (folderInArchive) {
+                            const movedEntry = app.vault.getAbstractFileByPath(newPath);
+                            if (movedEntry instanceof TFolder && selectionState.selectedFolder === folder) {
+                                selectionDispatch({ type: 'SET_SELECTED_FOLDER', folder: movedEntry });
+                                folderSelectionChanged = true;
+                            }
+                        } else if (
+                            selectionState.selectedFolder &&
+                            (folder.path === selectionState.selectedFolder.path || isFolderAncestor(folder, selectionState.selectedFolder))
+                        ) {
+                            if (
+                                parentFolder &&
+                                (parentFolder.path !== '/' || settings.showRootFolder || services.visibility.showHiddenItems)
+                            ) {
+                                selectionDispatch({ type: 'SET_SELECTED_FOLDER', folder: parentFolder });
+                            } else {
+                                selectionDispatch({ type: 'SET_SELECTED_FOLDER', folder: null });
+                            }
+                            folderSelectionChanged = true;
+                        }
+
+                        if (!folderSelectionChanged && selectionState.selectedFiles.size > 0) {
+                            const isFileInCurrentList = createMovedFileListMembershipCheck(
+                                selectionState,
+                                settings,
+                                services.visibility,
+                                services.searchActive,
+                                app
+                            );
+                            const movedFiles = collectMovedFolderSelectionUpdates({
+                                app,
+                                selectedFilePaths: selectionState.selectedFiles,
+                                oldFolderPath: oldPath,
+                                newFolderPath: newPath,
+                                isFileInCurrentList
+                            });
+                            if (movedFiles.length > 0) {
+                                selectionDispatch({ type: 'CLEANUP_MOVED_FILES', movedFiles });
+                            }
+                        }
+
+                        const updatedExpanded = new Set<string>();
+                        const oldPrefix = `${oldPath}/`;
+                        expandedFolders.forEach(path => {
+                            if (path === oldPath) {
+                                if (folderInArchive) {
+                                    updatedExpanded.add(newPath);
+                                }
+                                return;
+                            }
+                            if (path.startsWith(oldPrefix)) {
+                                if (folderInArchive) {
+                                    const suffix = path.substring(oldPrefix.length);
+                                    updatedExpanded.add(suffix.length > 0 ? `${newPath}/${suffix}` : newPath);
+                                }
+                                return;
+                            }
+                            updatedExpanded.add(path);
+                        });
+                        if (folderInArchive) {
+                            getFolderAncestorPaths(targetFolder, { includeRootFolder: settings.showRootFolder }).forEach(path => {
+                                updatedExpanded.add(path);
+                            });
+                            if (targetFolder.path !== '/' || settings.showRootFolder) {
+                                updatedExpanded.add(targetFolder.path);
+                            }
+                        }
+                        expansionDispatch({ type: 'SET_EXPANDED_FOLDERS', folders: updatedExpanded });
+                    }
+                }
+            );
         });
     }
 

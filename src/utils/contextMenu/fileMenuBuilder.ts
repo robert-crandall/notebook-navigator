@@ -53,6 +53,7 @@ import { addManualSortGroupHeaderMenuItems } from './manualSortGroupHeaderMenuIt
 import { addMergeNotesMenuItem } from './mergeNotesMenuItems';
 import { resolveEffectiveListGroupingForSort, resolveListGrouping } from '../listGrouping';
 import { resolveFileIconId } from '../fileIconUtils';
+import { archiveOrRestoreFiles, isPathInArchive, resolveExistingArchiveRoot } from '../archiveUtils';
 
 type FileStyleTarget = { type: 'folder'; folderPath: string } | { type: 'files'; files: TFile[] };
 
@@ -419,6 +420,60 @@ export function buildFileMenu(params: FileMenuBuilderParams): void {
             );
         });
 
+        // Archive / Restore multiple files
+        const archiveRoot = resolveExistingArchiveRoot(app);
+        const unarchivedSelected = cachedSelectedFiles.filter(f => !isPathInArchive(f.path, archiveRoot));
+        const archivedSelected = cachedSelectedFiles.filter(f => isPathInArchive(f.path, archiveRoot));
+        const buildMultiSelectionContext = () => ({
+            dispatch: selectionDispatch,
+            isFileInCurrentList: createMovedFileListMembershipCheck(selectionState, settings, visibility, searchActive, app)
+        });
+
+        if (unarchivedSelected.length > 0) {
+            const allMarkdown = unarchivedSelected.every(f => f.extension === 'md');
+            const noun = unarchivedSelected.length === 1 ? (allMarkdown ? 'note' : 'file') : allMarkdown ? 'notes' : 'files';
+            menu.addItem((item: MenuItem) => {
+                setAsyncOnClick(item.setTitle(`Archive ${unarchivedSelected.length} ${noun}`).setIcon('lucide-archive'), async () => {
+                    const currentFiles = Array.from(selectionState.selectedFiles)
+                        .map(path => app.vault.getFileByPath(path))
+                        .filter((f): f is TFile => !!f);
+
+                    await archiveOrRestoreFiles({
+                        app,
+                        fileSystemOps,
+                        files: currentFiles,
+                        mode: 'archive',
+                        archiveRoot,
+                        createSelectionContext: buildMultiSelectionContext
+                    });
+                });
+            });
+        }
+
+        if (archivedSelected.length > 0) {
+            const allMarkdown = archivedSelected.every(f => f.extension === 'md');
+            const noun = archivedSelected.length === 1 ? (allMarkdown ? 'note' : 'file') : allMarkdown ? 'notes' : 'files';
+            menu.addItem((item: MenuItem) => {
+                setAsyncOnClick(
+                    item.setTitle(`Restore ${archivedSelected.length} ${noun} from archive`).setIcon('lucide-archive-restore'),
+                    async () => {
+                        const currentFiles = Array.from(selectionState.selectedFiles)
+                            .map(path => app.vault.getFileByPath(path))
+                            .filter((f): f is TFile => !!f);
+
+                        await archiveOrRestoreFiles({
+                            app,
+                            fileSystemOps,
+                            files: currentFiles,
+                            mode: 'restore',
+                            archiveRoot,
+                            createSelectionContext: buildMultiSelectionContext
+                        });
+                    }
+                );
+            });
+        }
+
         // Duplicate note(s)
         addMultipleFilesDuplicateOption(menu, cachedSelectedFiles, selectionState, app, fileSystemOps);
 
@@ -556,6 +611,30 @@ export function buildFileMenu(params: FileMenuBuilderParams): void {
                     await fileSystemOps.moveFilesWithModal([file], {
                         dispatch: selectionDispatch,
                         isFileInCurrentList: createMovedFileListMembershipCheck(selectionState, settings, visibility, searchActive, app)
+                    });
+                }
+            );
+        });
+
+        // Archive / Restore note
+        const archiveRoot = resolveExistingArchiveRoot(app);
+        const fileInArchive = isPathInArchive(file.path, archiveRoot);
+        menu.addItem((item: MenuItem) => {
+            setAsyncOnClick(
+                item
+                    .setTitle(fileInArchive ? 'Restore from archive' : 'Archive')
+                    .setIcon(fileInArchive ? 'lucide-archive-restore' : 'lucide-archive'),
+                async () => {
+                    await archiveOrRestoreFiles({
+                        app,
+                        fileSystemOps,
+                        files: [file],
+                        mode: fileInArchive ? 'restore' : 'archive',
+                        archiveRoot,
+                        createSelectionContext: () => ({
+                            dispatch: selectionDispatch,
+                            isFileInCurrentList: createMovedFileListMembershipCheck(selectionState, settings, visibility, searchActive, app)
+                        })
                     });
                 }
             );
