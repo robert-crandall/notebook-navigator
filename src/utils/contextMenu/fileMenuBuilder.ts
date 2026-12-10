@@ -53,6 +53,7 @@ import { addManualSortGroupHeaderMenuItems } from './manualSortGroupHeaderMenuIt
 import { addMergeNotesMenuItem } from './mergeNotesMenuItems';
 import { resolveEffectiveListGroupingForSort, resolveListGrouping } from '../listGrouping';
 import { resolveFileIconId } from '../fileIconUtils';
+import { archiveOrRestoreFiles, isPathInArchive } from '../archiveUtils';
 
 type FileStyleTarget = { type: 'folder'; folderPath: string } | { type: 'files'; files: TFile[] };
 
@@ -419,6 +420,45 @@ export function buildFileMenu(params: FileMenuBuilderParams): void {
             );
         });
 
+        // Archive / Restore multiple files
+        const allSelectedArchived = cachedSelectedFiles.length > 0 && cachedSelectedFiles.every(f => isPathInArchive(f.path));
+        const hasUnarchivedSelected = cachedSelectedFiles.some(f => !isPathInArchive(f.path));
+        if (allSelectedArchived || hasUnarchivedSelected) {
+            const archiveMode = allSelectedArchived ? 'restore' : 'archive';
+            const noun = allMarkdownForMove ? 'notes' : 'files';
+            const title =
+                archiveMode === 'restore'
+                    ? `Restore ${selectedFilesCount} ${noun} from archive`
+                    : `Archive ${selectedFilesCount} ${noun}`;
+            menu.addItem((item: MenuItem) => {
+                setAsyncOnClick(
+                    item.setTitle(title).setIcon(archiveMode === 'restore' ? 'lucide-archive-restore' : 'lucide-archive'),
+                    async () => {
+                        const currentFiles = Array.from(selectionState.selectedFiles)
+                            .map(path => app.vault.getFileByPath(path))
+                            .filter((f): f is TFile => !!f);
+
+                        await archiveOrRestoreFiles({
+                            app,
+                            fileSystemOps,
+                            files: currentFiles,
+                            mode: archiveMode,
+                            selectionContext: {
+                                dispatch: selectionDispatch,
+                                isFileInCurrentList: createMovedFileListMembershipCheck(
+                                    selectionState,
+                                    settings,
+                                    visibility,
+                                    searchActive,
+                                    app
+                                )
+                            }
+                        });
+                    }
+                );
+            });
+        }
+
         // Duplicate note(s)
         addMultipleFilesDuplicateOption(menu, cachedSelectedFiles, selectionState, app, fileSystemOps);
 
@@ -556,6 +596,28 @@ export function buildFileMenu(params: FileMenuBuilderParams): void {
                     await fileSystemOps.moveFilesWithModal([file], {
                         dispatch: selectionDispatch,
                         isFileInCurrentList: createMovedFileListMembershipCheck(selectionState, settings, visibility, searchActive, app)
+                    });
+                }
+            );
+        });
+
+        // Archive / Restore note
+        const fileInArchive = isPathInArchive(file.path);
+        menu.addItem((item: MenuItem) => {
+            setAsyncOnClick(
+                item
+                    .setTitle(fileInArchive ? 'Restore from archive' : 'Archive')
+                    .setIcon(fileInArchive ? 'lucide-archive-restore' : 'lucide-archive'),
+                async () => {
+                    await archiveOrRestoreFiles({
+                        app,
+                        fileSystemOps,
+                        files: [file],
+                        mode: fileInArchive ? 'restore' : 'archive',
+                        selectionContext: {
+                            dispatch: selectionDispatch,
+                            isFileInCurrentList: createMovedFileListMembershipCheck(selectionState, settings, visibility, searchActive, app)
+                        }
                     });
                 }
             );
