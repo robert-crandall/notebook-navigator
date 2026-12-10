@@ -127,7 +127,6 @@ export interface ArchiveOrRestoreFilesParams {
     fileSystemOps: Pick<FileSystemOperations, 'moveFilesToFolder'>;
     files: TFile[];
     mode: ArchiveMode;
-    selectionContext?: MoveFilesSelectionContext;
     createSelectionContext?: () => MoveFilesSelectionContext | undefined;
     archiveRoot?: string;
     showNotifications?: boolean;
@@ -139,7 +138,6 @@ export async function archiveOrRestoreFiles(params: ArchiveOrRestoreFilesParams)
         fileSystemOps,
         files,
         mode,
-        selectionContext,
         createSelectionContext,
         archiveRoot = DEFAULT_ARCHIVE_FOLDER,
         showNotifications = true
@@ -177,7 +175,7 @@ export async function archiveOrRestoreFiles(params: ArchiveOrRestoreFilesParams)
             const result = await fileSystemOps.moveFilesToFolder({
                 files: groupFiles,
                 targetFolder,
-                selectionContext: createSelectionContext ? createSelectionContext() : selectionContext,
+                selectionContext: createSelectionContext?.(),
                 showNotifications: false
             });
             aggregate.movedCount += result.movedCount;
@@ -196,12 +194,23 @@ export async function archiveOrRestoreFiles(params: ArchiveOrRestoreFilesParams)
 
     if (showNotifications) {
         const verb = mode === 'archive' ? 'Archived' : 'Restored';
-        if (aggregate.movedCount > 0) {
+        if (aggregate.cancelledCount > 0) {
+            const remaining = Math.max(0, eligibleFiles.length - aggregate.movedCount - aggregate.skippedCount - aggregate.errors.length);
+            showNotice(
+                aggregate.movedCount > 0
+                    ? `${verb} ${aggregate.movedCount} ${aggregate.movedCount === 1 ? 'file' : 'files'}; cancelled with ${remaining} remaining`
+                    : `Cancelled ${mode}`,
+                { variant: 'warning' }
+            );
+        } else if (aggregate.movedCount > 0) {
             const label =
                 aggregate.movedCount === 1 && eligibleFiles.length === 1
                     ? `"${eligibleFiles[0].name}"`
                     : `${aggregate.movedCount} ${aggregate.movedCount === 1 ? 'file' : 'files'}`;
             showNotice(`${verb} ${label}`);
+        }
+        if (aggregate.skippedCount > 0) {
+            showNotice(`Skipped ${aggregate.skippedCount} ${aggregate.skippedCount === 1 ? 'file' : 'files'}`, { variant: 'warning' });
         }
         if (aggregate.errors.length > 0) {
             const firstError = getErrorMessage(aggregate.errors[0].error);

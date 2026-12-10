@@ -209,6 +209,27 @@ describe('archiveOrRestoreFiles', () => {
         expect(result.cancelledCount).toBe(1);
         expect(moveFilesToFolder).toHaveBeenCalledTimes(1);
         expect(createSelectionContext).toHaveBeenCalledTimes(1);
+
+        moveFilesToFolder.mockClear();
+        createSelectionContext.mockClear();
+        moveFilesToFolder.mockResolvedValue({
+            movedCount: 1,
+            skippedCount: 0,
+            cancelledCount: 0,
+            errors: []
+        });
+
+        await archiveOrRestoreFiles({
+            app,
+            fileSystemOps: { moveFilesToFolder },
+            files: [fileA, fileB],
+            mode: 'archive',
+            createSelectionContext,
+            showNotifications: false
+        });
+
+        expect(moveFilesToFolder).toHaveBeenCalledTimes(2);
+        expect(createSelectionContext).toHaveBeenCalledTimes(2);
     });
 });
 
@@ -254,6 +275,32 @@ describe('archiveOrRestoreFolder', () => {
 
         expect(outcome.status).toBe('error');
         expect(moveFolderToTarget).not.toHaveBeenCalled();
+    });
+
+    it('restores a folder from _archive back to its original parent path', async () => {
+        const archiveRoot = createMockFolder('_archive');
+        const archivedGitHub = createMockFolder('_archive/GitHub');
+        archivedGitHub.parent = archiveRoot;
+        const archivedUsersd = createMockFolder('_archive/GitHub/usersd');
+        archivedUsersd.parent = archivedGitHub;
+        const { app } = createMockApp([archiveRoot, archivedGitHub, archivedUsersd]);
+
+        const moveFolderToTarget = vi.fn(async (folder: TFolder, targetFolder: TFolder) => ({
+            oldPath: folder.path,
+            newPath: `${targetFolder.path}/${folder.name}`,
+            targetFolder
+        }));
+
+        const outcome = await archiveOrRestoreFolder({
+            app,
+            fileSystemOps: { moveFolderToTarget },
+            folder: archivedUsersd,
+            mode: 'restore'
+        });
+
+        expect(outcome.status).toBe('moved');
+        expect(moveFolderToTarget).toHaveBeenCalledTimes(1);
+        expect(moveFolderToTarget.mock.calls[0][1].path).toBe('GitHub');
     });
 
     it('refuses to archive vault root or _archive itself', async () => {
