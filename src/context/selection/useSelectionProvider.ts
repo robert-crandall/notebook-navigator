@@ -40,6 +40,7 @@ import {
 } from '../../utils/propertyTree';
 import { supportsKeyboardInteractions } from '../../utils/paneLayout';
 import { normalizeTagPath } from '../../utils/tagUtils';
+import { isFolderAncestor } from '../../utils/typeGuards';
 import { getActivePropertyKeySet } from '../../utils/vaultProfiles';
 import { getFirstSelectedFile } from './state';
 import { createSelectionHistoryEntry } from './state';
@@ -589,13 +590,43 @@ export function useSelectionReconciliation({
 }
 
 export function useSelectionPersistence({ api, app, state }: UseSelectionPersistenceArgs): void {
+    const selectedFolderPath = state.selectedFolder ? state.selectedFolder.path : null;
+
     useEffect(() => {
         persistStoredValue(
             STORAGE_KEYS.selectedFolderKey,
-            state.selectedFolder ? state.selectedFolder.path : null,
+            selectedFolderPath,
             'Failed to save selected folder to localStorage:'
         );
-    }, [state.selectedFolder]);
+    }, [selectedFolderPath]);
+
+    useEffect(() => {
+        const selectedFolder = state.selectedFolder;
+        if (!selectedFolder) {
+            return;
+        }
+        const renameRef = app.vault.on('rename', file => {
+            if (!(file instanceof TFolder)) {
+                return;
+            }
+            if (file !== selectedFolder && !isFolderAncestor(file, selectedFolder)) {
+                return;
+            }
+            persistStoredValue(
+                STORAGE_KEYS.selectedFolderKey,
+                selectedFolder.path,
+                'Failed to save selected folder to localStorage:'
+            );
+            api?.[INTERNAL_NOTEBOOK_NAVIGATOR_API].selection.updateNavigationState(
+                selectedFolder,
+                state.selectedTag,
+                state.selectedProperty
+            );
+        });
+        return () => {
+            app.vault.offref(renameRef);
+        };
+    }, [api, app.vault, state.selectedFolder, state.selectedProperty, state.selectedTag]);
 
     useEffect(() => {
         persistStoredValue(STORAGE_KEYS.selectedTagKey, state.selectedTag, 'Failed to save selected tag to localStorage:');
